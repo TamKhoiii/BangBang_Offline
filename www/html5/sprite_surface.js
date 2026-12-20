@@ -204,11 +204,15 @@ export class SpriteSurface {
   }
 
   async prepareTextures(urls,images,{current=()=>true,progress=()=>{},
-    maxBytes=384*1024*1024,batchMs=4}={}) {
+    maxBytes=null,batchMs=4}={}) {
     // Only already verified/decoded pages belonging to this roster/map. This
     // creates no new downloads, image copies, or unbounded atlas-page cache.
     const begun=performance.now(),result={count:0,bytes:0,skipped:0,cancelled:false,elapsedMs:0};
-    if(!this.gl||this.lost){this.prewarmResult=result;return result;}
+    if(!this.gl||this.lost||this.driver?.acceleration==='software-reported'){this.prewarmResult=result;return result;}
+    if(maxBytes==null){
+      const mem=globalThis.navigator?.deviceMemory||8;
+      maxBytes=(mem<=4?128:256)*1024*1024;
+    }
     let bytes=this.textureBytes;
     const queue=[];
     for(const url of new Set(urls||[])){

@@ -4,7 +4,7 @@ WORKDIR /app
 
 ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
-    BB_ACCELERATION=python \
+    BB_ACCELERATION=auto \
     PORT=19083
 
 COPY server/ /app/server/

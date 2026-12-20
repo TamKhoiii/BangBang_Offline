@@ -639,6 +639,10 @@ def handle_websocket(handler, *, session, store):
         handler.send_header("Connection", "Upgrade")
         handler.send_header("Sec-WebSocket-Accept", accept)
         handler.end_headers()
+        try:
+            handler.connection.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        except OSError:
+            pass
     except OSError:
         native.close()
         return

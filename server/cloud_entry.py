@@ -12,7 +12,7 @@ SEED_DB = ROOT / 'data' / 'bangbang.sqlite3'
 
 def main() -> None:
     os.chdir(ROOT)
-    os.environ.setdefault('BB_ACCELERATION', 'python')
+    os.environ.setdefault('BB_ACCELERATION', 'auto')
     db_path = Path(os.environ.get('BB_DATABASE') or SEED_DB)
     if not db_path.exists() and SEED_DB.is_file():
         db_path.parent.mkdir(parents=True, exist_ok=True)
@@ -21,8 +21,8 @@ def main() -> None:
 
     port = str(int(os.environ.get('PORT') or '19083'))
     native_port = str(int(os.environ.get('BB_NATIVE_PORT') or '49119'))
-    log_level = (os.environ.get('BB_LOG_LEVEL') or 'INFO').upper()
-    print(f'[cloud] Starting BangBang on 0.0.0.0:{port} (db={db_path})', flush=True)
+    log_level = (os.environ.get('BB_LOG_LEVEL') or 'WARNING').upper()
+    print(f'[cloud] Starting BangBang on 0.0.0.0:{port} (db={db_path}, accel={os.environ.get("BB_ACCELERATION")})', flush=True)
 
     sys.path.insert(0, str(ROOT / 'server'))
     import app
