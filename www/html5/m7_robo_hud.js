@@ -200,13 +200,18 @@ export function nativeHudFrameGeometry(sample, offset = [0, 0]) {
 }
 
 /** P/R share one cell. No template-ID arithmetic or forced Q unlock. */
-export function roboHudSkills(state, catalog, hudCatalog, now, castAvailability = null, keyBindings = null) {
+export function roboHudSkills(state, catalog, hudCatalog, now, castAvailability = null, keyBindings = null, mobaMode = false) {
   const self = state?.actors?.[String(state.selfObjectId)];
   if (!self) return [];
   const entries = state.skills?.[String(self.objectId)] || {};
   const first = entries[String(SLOT.R)] ? ['R', SLOT.R] : ['P', SLOT.P];
   const q = entries[String(SLOT.Commander)] ? SLOT.Commander : SLOT.Q;
-  return [first, ['E', SLOT.E], ['Space', SLOT.Space], ['Q', q]].map(([key, slot], index) => {
+  // In MOBA (LMHT) mode, order skills left-to-right weakest -> strongest + summoner spell:
+  // W (slot 1) -> E (slot 10 / P) -> R (slot 2 Ultimate) -> D/F (slot 4/13 Commander).
+  const ordered = mobaMode
+    ? [['E', SLOT.E], first, ['Space', SLOT.Space], ['Q', q]]
+    : [first, ['E', SLOT.E], ['Space', SLOT.Space], ['Q', q]];
+  return ordered.map(([key, slot], index) => {
     const skill = cooldownView(state, self.objectId, slot, now);
     const template = catalog?.skills?.[String(skill?.skillId)];
     const icon = hudCatalog?.skills?.[String(skill?.skillId)];
@@ -216,14 +221,16 @@ export function roboHudSkills(state, catalog, hudCatalog, now, castAvailability 
       : castAvailability ? castAvailability(slot, now) : {ready: false, reason: 'unavailable'};
     const actionCode=({R:82,E:69,Space:32,Q:81})[key],bound=keyBindings?.[actionCode];
     const remapped=bound!=null&&bound!==actionCode;
-    const keyLabel=!remapped?key:bound===1000?'Chuột trái':bound===1001?'Chuột phải':bound===32?'Space':bound>=96&&bound<=105?`Num ${bound-96}`:String.fromCharCode(bound);
-    return {key:keyLabel,passive:key==='P',remapped,keycap:remapped&&NATIVE_KEYCAPS[bound]?.pixelVerified?NATIVE_KEYCAPS[bound]:null, slot, x: [150, 211, 272, 333][index], skill, template,
+    const isMobaSummoner=mobaMode&&actionCode===81;
+    const keyLabel=isMobaSummoner?'D/F':!remapped?key:bound===1000?'Chuột trái':bound===1001?'Chuột phải':bound===32?'Space':bound>=96&&bound<=105?`Num ${bound-96}`:String.fromCharCode(bound);
+    const keycap=!isMobaSummoner&&remapped&&NATIVE_KEYCAPS[bound]?.pixelVerified?NATIVE_KEYCAPS[bound]:null;
+    return {key:keyLabel,passive:key==='P',remapped:remapped||isMobaSummoner,keycap, slot, x: [150, 211, 272, 333][index], skill, template,
       icon: path ? roboHudAsset(hudCatalog, path) : null, availability,
       locked: !skill && key !== 'P', cooldownText: availability.cooldownIgnored && availability.ready
         ? '' : nativeCooldownText(skill?.remainingMs),
       tooltip:catalog?.modePresentation?.skillText?.[String(skill?.skillId)]||
         (template?{skillId:skill.skillId,name:template.szName,description:template.szDesc,cooldownMs:template.iCoolTime,mpCost:template.iMpCost}:null),
-      name: catalog?.modePresentation?.skillText?.[String(skill?.skillId)]?.name||template?.szName || (key === 'P' ? 'Nội tại' : `${key}: chưa có kỹ năng`)};
+      name: catalog?.modePresentation?.skillText?.[String(skill?.skillId)]?.name||template?.szName || (key === 'P' ? 'Nội tại' : `${keyLabel}: chưa có kỹ năng`)};
   });
 }
 
@@ -236,11 +243,13 @@ function element(document, tag, className, parent = null) {
 /** Overlay-only HUD. Callbacks are the existing client's confirmed actions. */
 export class RoboHud {
   constructor({host, onCast, onSkillHover = null, castAvailability, onExit, onSettings, onSound, onFullscreen,
+    onToggleControlMode = null,
     onSelectAccount, onPortraitHover = null, portraitCopyAvailability = null,
     onChat, onSignal, onInteraction = null, resolveFrameAsset = () => true} = {}) {
     if (!host?.ownerDocument) throw new TypeError('RoboHud needs an overlay host');
     this.document = host.ownerDocument; this.host = host;
     Object.assign(this, {onCast, onSkillHover, castAvailability, onExit, onSettings, onSound, onFullscreen,
+      onToggleControlMode,
       onSelectAccount, onPortraitHover, portraitCopyAvailability, onChat, onSignal, onInteraction, resolveFrameAsset});
     this.root = element(this.document, 'div', 'm7-robo-hud', host);
     this.root.setAttribute('aria-label', 'Giao diện trận đấu');
@@ -286,6 +295,8 @@ export class RoboHud {
       if (this.onSettings) this.onSettings(); else this.settingsMenu.hidden = !this.settingsMenu.hidden;
     });
     this.settingsImage = this.image('', this.settings);
+    this.controlModeButton = this.button('m7-control-mode', 'Chế độ điều khiển', this.system, () => this.onToggleControlMode?.());
+    text(this.controlModeButton, 'LMHT');
     this.settingsMenu = this.make('div', 'm7-settings-menu'); this.settingsMenu.hidden = true;
     this.soundButton = this.button('', 'Âm thanh', this.settingsMenu, () => this.onSound?.());
     text(this.soundButton, 'Âm thanh');
@@ -633,6 +644,15 @@ export class RoboHud {
     this.exit.disabled = !this.onExit || !connected; this.exit.title = this.onExit ? 'Rời trận' : 'Rời trận chưa khả dụng';
     this.exit.hidden = !nativeBattleExitVisible(state);
     this.settings.disabled = !(this.onSettings || this.onSound || this.onFullscreen);
+    if (this.controlModeButton) {
+      const moba = !!options.mobaMode;
+      this.controlModeButton.hidden = !this.onToggleControlMode;
+      this.controlModeButton.dataset.mode = moba ? 'moba' : 'classic';
+      text(this.controlModeButton, moba ? 'LMHT' : 'WASD');
+      this.controlModeButton.title = moba
+        ? 'Chế độ LMHT (bấm để đổi về Truyền thống WASD): Chuột phải đi / bấm vào địch để bắn · Q/Chuột trái đánh thường · W/E/R kỹ năng · D/F phép bổ trợ · S dừng'
+        : 'Chế độ Truyền thống WASD (bấm để bật chế độ LMHT)';
+    }
     this.soundButton.disabled = !this.onSound; this.fullscreenButton.disabled = !this.onFullscreen;
     if (typeof options.soundEnabled === 'boolean') text(this.soundButton, options.soundEnabled ? 'Tắt âm thanh' : 'Bật âm thanh');
     this.rosterRows = roboHudRows(state, catalog, hudCatalog, now);
@@ -662,7 +682,7 @@ export class RoboHud {
       node.cdBg.hidden = !row.ally; node.cdReady.hidden = !row.ally || !row.space?.ready;
       text(node.cd, row.ally ? nativeRosterCooldownText(row.space?.remainingMs) : '');
     }
-    this.updateVitals(self); this.skillRows = roboHudSkills(state, catalog, hudCatalog, now, this.castAvailability, this.last?.keyBindings);
+    this.updateVitals(self); this.skillRows = roboHudSkills(state, catalog, hudCatalog, now, this.castAvailability, this.last?.keyBindings, !!options.mobaMode);
     this.skillRows.forEach((row, index) => this.updateSkill(this.skills[index], row, connected && !self.dead && !state.result));
     this.updateBuffs(self, catalog, now);
     this.signals.forEach(({kind, button, image}) => {

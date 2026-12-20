@@ -2,12 +2,14 @@
 from __future__ import annotations
 
 import argparse
+import gzip
 import os
 import json
 import logging
 import sys
 import threading
 import time
+from collections import OrderedDict
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlparse
@@ -39,13 +41,38 @@ log = get_logger('http')
 
 STORE = Store()
 
+_GZIP_EXTS = frozenset(('.json', '.js', '.css', '.xml', '.html', '.svg'))
+_IMMUTABLE_EXTS = frozenset(('.png', '.jpg', '.jpeg', '.webp', '.gif', '.mp3', '.ogg', '.wav', '.swf', '.dat', '.cub', '.woff', '.woff2'))
+_GZIP_CACHE: OrderedDict[tuple[str, int, int], bytes] = OrderedDict()
+_GZIP_LOCK = threading.Lock()
+_GZIP_MAX_ENTRIES = 64
+_UPSTREAM_MIRROR_ENABLED = os.environ.get('BB_UPSTREAM_MIRROR') == '1'
+
+
+def _get_gzipped(file_path: Path, st) -> bytes:
+    key = (str(file_path), st.st_mtime_ns, st.st_size)
+    with _GZIP_LOCK:
+        cached = _GZIP_CACHE.get(key)
+        if cached is not None:
+            _GZIP_CACHE.move_to_end(key)
+            return cached
+    compressed = gzip.compress(file_path.read_bytes(), compresslevel=5)
+    with _GZIP_LOCK:
+        _GZIP_CACHE[key] = compressed
+        _GZIP_CACHE.move_to_end(key)
+        while len(_GZIP_CACHE) > _GZIP_MAX_ENTRIES:
+            _GZIP_CACHE.popitem(last=False)
+    return compressed
+
 
 class Handler(SimpleHTTPRequestHandler):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, directory=str(WWW), **kwargs)
 
     def end_headers(self) -> None:
-        path = urlparse(getattr(self, 'path', '')).path
+        raw_path = getattr(self, 'path', '')
+        parsed = urlparse(raw_path)
+        path = parsed.path
         import admin_buff
         if admin_buff.page_path(path):
             self.send_header('Cache-Control', 'no-store')
@@ -53,7 +80,19 @@ class Handler(SimpleHTTPRequestHandler):
             self.send_header('Referrer-Policy', 'no-referrer')
             self.send_header('X-Frame-Options', 'DENY')
             self.send_header('Content-Security-Policy', "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'none'; form-action 'self'")
+        elif not path.startswith(('/api/', '/capi', '/health')) and not self._has_header('Cache-Control'):
+            ext = Path(path).suffix.lower()
+            if path in ('/', '/index.html', '/html5/', '/html5/index.html'):
+                self.send_header('Cache-Control', 'no-cache')
+            elif 'v=' in parsed.query or path.startswith(('/html5/assets/', '/rez/')) or ext in _IMMUTABLE_EXTS:
+                self.send_header('Cache-Control', 'public, max-age=31536000, immutable')
+            elif ext in _GZIP_EXTS:
+                self.send_header('Cache-Control', 'public, max-age=300')
         super().end_headers()
+
+    def _has_header(self, name: str) -> bool:
+        target = f'{name.lower()}:'
+        return any(h.decode('latin-1', 'ignore').lower().startswith(target) for h in getattr(self, '_headers_buffer', ()))
 
     def do_HEAD(self) -> None:
         path = urlparse(self.path).path
@@ -160,8 +199,8 @@ class Handler(SimpleHTTPRequestHandler):
 
         file_path = WWW / path.lstrip("/")
         if not file_path.exists():
-            # Dynamically fetch & cache any missing asset from netzone mirror
-            if path.startswith("/rez/") or path.endswith((".swf", ".png", ".jpg", ".dat", ".cub", ".xml")):
+            # Upstream mirror proxy disabled by default in offline/LAN mode to avoid 5s stalls on missing assets.
+            if _UPSTREAM_MIRROR_ENABLED and (path.startswith("/rez/") or path.endswith((".swf", ".png", ".jpg", ".dat", ".cub", ".xml"))):
                 try:
                     import urllib.request
                     import ssl
@@ -195,6 +234,22 @@ class Handler(SimpleHTTPRequestHandler):
                 self.end_headers()
                 self.wfile.write(empty_xml)
                 return
+
+        if file_path.is_file() and file_path.suffix.lower() in _GZIP_EXTS and 'gzip' in (self.headers.get('Accept-Encoding') or '').lower():
+            try:
+                st = file_path.stat()
+                if st.st_size >= 4096:
+                    compressed = _get_gzipped(file_path, st)
+                    self.send_response(200)
+                    self.send_header("Content-Type", self.guess_type(str(file_path)))
+                    self.send_header("Content-Encoding", "gzip")
+                    self.send_header("Vary", "Accept-Encoding")
+                    self.send_header("Content-Length", str(len(compressed)))
+                    self.end_headers()
+                    self.wfile.write(compressed)
+                    return
+            except OSError:
+                pass
 
         return super().do_GET()
 

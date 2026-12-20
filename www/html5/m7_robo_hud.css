@@ -183,3 +183,6 @@
 .m811-round-banner{position:absolute;top:23%;left:50%;transform:translateX(-50%);width:min(460px,70%);text-align:center;pointer-events:none;z-index:9}
 .m7-robo-hud .m811-round-banner img{display:block;max-width:100%;width:auto;height:auto;max-height:110px;margin:auto;object-fit:contain}
 .m811-round-caption{font:bold 20px Tahoma,Arial,sans-serif;color:#fff1a8;text-shadow:0 2px 3px #001c31;margin-top:10px}
+.m7-robo-hud .m7-control-mode{position:absolute;right:4px;top:34px;padding:2px 7px;border:1px solid rgba(78,242,138,.65);border-radius:3px;background:rgba(10,24,18,.82);color:#7bffac;font:bold 11px Tahoma,Arial,sans-serif;letter-spacing:.3px;text-shadow:0 1px 2px #000}
+.m7-robo-hud .m7-control-mode[data-mode="classic"]{border-color:rgba(170,196,214,.55);background:rgba(15,24,34,.82);color:#d7e7f5}
+.m7-robo-hud .m7-control-mode:hover{filter:brightness(1.18)}

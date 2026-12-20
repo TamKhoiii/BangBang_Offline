@@ -25,6 +25,7 @@ export class SpriteSurface {
     this.vertexData = new Float32Array(24); this.cornerData = new Float32Array(16);
     this.cornerOrder = [0, 1, 2, 0, 2, 3];
     this.bufferAllocations = 0; this.vertexUpdates = 0;
+    this._boundTexture = null; this._lastAdditive = null; this._lastAlpha = null;
     this.requestedAttributes = {alpha: false, antialias: false, depth: false, stencil: false,
       premultipliedAlpha: true, preserveDrawingBuffer: false,
       powerPreference: 'high-performance', failIfMajorPerformanceCaveat: false};
@@ -108,7 +109,9 @@ export class SpriteSurface {
     const commands = []; this.groupCapture = commands;
     try { draw(); } finally { this.groupCapture = null; }
     this.colorFilters ??= new NativeColorFilterRenderer(this);
-    return this.colorFilters.render(commands, matrix, {alpha, key});
+    const result = this.colorFilters.render(commands, matrix, {alpha, key});
+    this._boundTexture = null; this._lastAdditive = null; this._lastAlpha = null;
+    return result;
   }
 
   initializeGL() {
@@ -151,7 +154,11 @@ export class SpriteSurface {
     this.maxTextureSize = gl.getParameter(gl.MAX_TEXTURE_SIZE);
   }
 
-  resize(width, height, pixelRatio = Math.min(devicePixelRatio || 1, 2)) {
+  resize(width, height, pixelRatio = null) {
+    if (pixelRatio == null) {
+      const cap = (this.driver?.acceleration === 'software-reported' || (globalThis.navigator?.deviceMemory || 8) <= 4) ? 1 : 1.5;
+      pixelRatio = Math.min(devicePixelRatio || 1, cap);
+    }
     this.width = Math.max(1, width); this.height = Math.max(1, height); this.pixelRatio = pixelRatio;
     const w = Math.round(this.width * pixelRatio), h = Math.round(this.height * pixelRatio);
     if (this.canvas.width !== w || this.canvas.height !== h) {
@@ -165,6 +172,7 @@ export class SpriteSurface {
 
   clear() {
     this.drawCalls = 0; this.vertexUpdates = 0;
+    this._boundTexture = null; this._lastAdditive = null; this._lastAlpha = null;
     this.colorFilters?.beginFrame();
     if (this.lost) return;
     if (this.gl) this.gl.clear(this.gl.COLOR_BUFFER_BIT);
@@ -182,7 +190,7 @@ export class SpriteSurface {
       throw new Error(`Ảnh ${width}×${height} vượt giới hạn texture của trình duyệt.`);
     }
     const gl = this.gl, begun=performance.now();
-    value = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, value);
+    value = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, value); this._boundTexture = value;
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
@@ -272,7 +280,11 @@ export class SpriteSurface {
       const source = this.cornerOrder[i] * 4, target = i * 4;
       for (let j = 0; j < 4; j++) vertices[target + j] = corners[source + j];
     }
-    gl.bindTexture(gl.TEXTURE_2D, this.texture(image));
+    const tex = this.texture(image);
+    if (this._boundTexture !== tex) {
+      gl.bindTexture(gl.TEXTURE_2D, tex);
+      this._boundTexture = tex;
+    }
     // These quads are submitted immediately (there is no deferred GL batch).
     // Restore LINEAR after the native nearest draw so a shared texture's next
     // inherited consumer cannot accidentally retain this frame's filter.
@@ -282,8 +294,14 @@ export class SpriteSurface {
       gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.NEAREST);
     }
     try{
-      gl.blendFunc(gl.ONE, additive ? gl.ONE : gl.ONE_MINUS_SRC_ALPHA);
-      gl.uniform1f(this.alphaUniform, alpha);
+      if (this._lastAdditive !== additive) {
+        gl.blendFunc(gl.ONE, additive ? gl.ONE : gl.ONE_MINUS_SRC_ALPHA);
+        this._lastAdditive = additive;
+      }
+      if (this._lastAlpha !== alpha) {
+        gl.uniform1f(this.alphaUniform, alpha);
+        this._lastAlpha = alpha;
+      }
       gl.bufferSubData(gl.ARRAY_BUFFER, 0, vertices); this.vertexUpdates += 1;
       gl.drawArrays(gl.TRIANGLES, 0, 6);
     }finally{
@@ -304,6 +322,7 @@ export class SpriteSurface {
   releaseTexture(image) {
     const texture = this.textures.get(image);
     if (!texture || !this.gl) return;
+    if (this._boundTexture === texture) this._boundTexture = null;
     this.gl.deleteTexture(texture); this.textures.delete(image);
     this.textureBytes = Math.max(0, this.textureBytes
       - (image.naturalWidth || image.width) * (image.naturalHeight || image.height) * 4);

@@ -12,7 +12,7 @@ export function menuMovieSource(asset,{animate=true,enabled=true,reducedMotion=f
 }
 
 export class M82MenuAnimations {
-  constructor({maxNativeMovies=12}={}) {
+  constructor({maxNativeMovies=4}={}) {
     this.enabled=true;this.items=new Map();this.cleanupFrame=0;this.maxNativeMovies=maxNativeMovies;
     this.motion=globalThis.matchMedia?.('(prefers-reduced-motion: reduce)')||null;
     this.onVisibility=()=>this.refresh();this.onMotion=()=>this.refresh();
@@ -20,10 +20,10 @@ export class M82MenuAnimations {
     this.motion?.addEventListener?.('change',this.onMotion);
     if(globalThis.IntersectionObserver)this.observer=new IntersectionObserver(entries=>{
       for(const entry of entries){const item=this.items.get(entry.target);if(item)item.visible=entry.isIntersecting;}
-      this.refresh();
+      if(this.enabled)this.refresh();
     });
     if(globalThis.MutationObserver&&globalThis.document?.documentElement) {
-      this.removals=new MutationObserver(()=>{if(this.items.size)this.scheduleCleanup();});
+      this.removals=new MutationObserver(()=>{if(this.enabled&&this.items.size)this.scheduleCleanup();});
       this.removals.observe(document.documentElement,{childList:true,subtree:true});
     }
   }
@@ -97,7 +97,26 @@ export class M82MenuAnimations {
     }
     for(const item of allowed)this.update(item);
   }
-  setEnabled(enabled) {this.enabled=Boolean(enabled);this.refresh();}
+  setEnabled(enabled) {
+    const next=Boolean(enabled);
+    if(this.enabled===next)return;
+    this.enabled=next;
+    if(!next) {
+      // Entering battle: stop watching DOM mutations and free Ruffle SWF memory.
+      this.removals?.disconnect();
+      if(this.cleanupFrame){cancelAnimationFrame(this.cleanupFrame);this.cleanupFrame=0;}
+      for(const item of this.items.values()) {
+        if(item.movie){item.movie.dispose();item.movie=null;}
+        this.showImage(item,false);
+        item.host.dataset.animationMode='still';
+      }
+      return;
+    }
+    if(this.removals&&globalThis.document?.documentElement) {
+      this.removals.observe(document.documentElement,{childList:true,subtree:true});
+    }
+    this.refresh();
+  }
   beforeReparent(root) {
     // A standard DOM move disconnects Ruffle's custom element and destroys its
     // player synchronously. Callers without state-preserving moveBefore must

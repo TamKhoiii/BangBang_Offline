@@ -1,6 +1,7 @@
 import {SpriteSurface, rendererPreference, saveRendererPreference} from './sprite_surface.js';
 import {createBattleGeometry} from './battle_geometry.js';
 import {BattleInput} from './battle_input.js';
+import {controlModePreference, saveControlModePreference} from './m81_input_options.js';
 import {visualPosition, visualProjectilePosition, projectileDestination,
   takeCombatEffects, nativeControlFlags, cooldownView, serverTimeAt} from './combat_state.js';
 import {BattleEffects, bulletExhibit, resourceSequence, timelineSample, angle,
@@ -28,6 +29,7 @@ import {BattleRenderRecovery, battleReloadUrl} from './m84_battle_recovery.js';
 import {M86Postmatch} from './m86_postmatch.js';
 import {portalFrame} from './m89_pk_maps.js';
 import {battleMapName as pkMapName,battleObjectiveText as pkObjectiveText,isPracticeRoom} from './m810_modes.js';
+import {isPKMap} from './m89_pk_maps.js';
 import {drawNativeFlags} from './m810_objectives.js';
 import {drawNativeTargeting} from './m810_targeting.js';
 import {drawCompanion} from './m81314_companion_render.js';
@@ -132,6 +134,7 @@ export class BattleView {
       castAvailability: (slot, now) => this.input.castAvailability(slot, now),
       onPortraitHover: accountId => this.input.hoverPortrait(accountId),
       portraitCopyAvailability: (accountId, now) => this.input.portraitCopyAvailability(accountId, now),
+      onToggleControlMode: () => this.toggleControlMode(),
       onExit: () => this.run(async () => { this.input.releaseAll(); await client.leaveRoom(); }),
       onSettings: () => {
         if(this.onOpenSettings){this.input.releaseAll('settings');this.onOpenSettings();return;}
@@ -165,6 +168,9 @@ export class BattleView {
       else await $('battle-panel').requestFullscreen();
     };
     $('battle-fullscreen').onclick = () => run(()=>this.toggleFullscreen());
+    if ($('battle-control-mode')) $('battle-control-mode').onclick = () => this.toggleControlMode();
+    if ($('robo-control-mode')) $('robo-control-mode').onclick = () => this.toggleControlMode();
+    this.syncControlModeUi();
     $('robo-sound').onclick = () => run(async () => {
       await this.audio.setEnabled(!this.audio.enabled);
       this.roboSoundWanted = this.audio.enabled;
@@ -192,7 +198,7 @@ export class BattleView {
     };
     this.canvas.addEventListener('pointerdown', unlockRoboSound);
     window.addEventListener('keydown', event => {
-      if (/^(Key[WASDER]|Space|Arrow(Up|Down|Left|Right))$/.test(event.code)) unlockRoboSound();
+      if (/^(Key[WASDERQF]|Space|Arrow(Up|Down|Left|Right))$/.test(event.code)) unlockRoboSound();
     });
     for (const node of document.querySelectorAll('[data-skill-slot]')) {
       node.onclick = () => this.input.castFromButton(Number(node.dataset.skillSlot));
@@ -212,6 +218,80 @@ export class BattleView {
   }
 
   message(text) { $('battle-input-message').textContent = text; this.messageAt = performance.now(); }
+
+  syncControlModeUi() {
+    const moba = controlModePreference() === 'moba';
+    const buttonText = moba ? 'Điều khiển: LMHT' : 'Điều khiển: Truyền thống (WASD)';
+    if ($('battle-control-mode')) {
+      $('battle-control-mode').textContent = buttonText;
+      $('battle-control-mode').setAttribute('aria-pressed', String(moba));
+    }
+    if ($('robo-control-mode')) $('robo-control-mode').textContent = buttonText;
+    const hint = document.querySelector('.battle-controls');
+    if (hint) {
+      hint.innerHTML = moba
+        ? '<kbd>Chuột phải</kbd>: di chuyển (hoặc đánh thường nếu trỏ vào địch) · <kbd>Q</kbd> / <kbd>Chuột trái</kbd>: đánh thường · <kbd>W</kbd>, <kbd>E</kbd>, <kbd>R</kbd>: 3 kỹ năng (yếu → mạnh) · <kbd>D</kbd>/<kbd>F</kbd>: phép bổ trợ · <kbd>S</kbd>: dừng · <kbd>Esc</kbd>: nhả điều khiển'
+        : '<kbd>W A S D</kbd> / phím mũi tên: di chuyển · Chuột trái: bắn · <kbd>E</kbd>, <kbd>R</kbd>, <kbd>Space</kbd>: kỹ năng của tank · Giữ <kbd>Shift</kbd> để tự dùng kỹ năng hỗ trợ khi được phép · <kbd>Esc</kbd>: nhả điều khiển';
+    }
+  }
+
+  toggleControlMode() {
+    const next = controlModePreference() === 'moba' ? 'classic' : 'moba';
+    saveControlModePreference(next);
+    this.input.stopMovement?.();
+    this.syncControlModeUi();
+    this.input.activate(performance.now());
+    this.message(next === 'moba'
+      ? 'Đã bật chế độ LMHT: Chuột phải di chuyển · Q đánh thường · W/E/R kỹ năng · D/F phép bổ trợ · S dừng.'
+      : 'Đã chuyển về chế độ Truyền thống: WASD di chuyển · E/R/Space/Q kỹ năng.');
+  }
+
+  drawMobaIndicators(state, now) {
+    const input = this.input.snapshot();
+    if (!input.mobaMode) return;
+    const self = state.actors[String(state.selfObjectId)];
+    if (!self || self.dead || self.removed || self.hp <= 0 || state.result) return;
+    const c = this.context, zoom = this.camera.zoom;
+
+    // LoL-style green converging move-click animation (480ms)
+    const marker = input.moveMarker;
+    if (marker && now - marker.startedAt < 480) {
+      const progress = Math.max(0, Math.min(1, (now - marker.startedAt) / 480));
+      const alpha = 1 - progress;
+      const center = this.screenPoint(marker.x, marker.y);
+      const ringRadius = (5 + progress * 16) * zoom;
+      const chevronDist = (18 * (1 - progress * 0.68) + 4) * zoom;
+      const chevronSize = 4.5 * zoom;
+
+      c.save();
+      c.translate(center.x, center.y);
+      c.globalAlpha = alpha;
+
+      // Ground ripple ring
+      c.strokeStyle = '#53ff94';
+      c.lineWidth = 2;
+      c.beginPath();
+      c.ellipse(0, 0, ringRadius, ringRadius * 0.65, 0, 0, Math.PI * 2);
+      c.stroke();
+
+      // 4 converging inward green chevrons (classic LoL right-click indicator)
+      c.strokeStyle = '#9dffbf';
+      c.lineWidth = 2.2;
+      c.lineCap = 'round';
+      c.lineJoin = 'round';
+      for (let i = 0; i < 4; i += 1) {
+        c.save();
+        c.rotate(i * Math.PI / 2 + Math.PI / 4);
+        c.beginPath();
+        c.moveTo(chevronDist + chevronSize, -chevronSize * 0.75);
+        c.lineTo(chevronDist, 0);
+        c.lineTo(chevronDist + chevronSize, chevronSize * 0.75);
+        c.stroke();
+        c.restore();
+      }
+      c.restore();
+    }
+  }
 
   update(state) {
     const render = state.play.render, inScene = ['loading', 'scene'].includes(state.play.phase);
@@ -368,7 +448,6 @@ export class BattleView {
       this.effects.announcer.tick(now);
       this.shakeOffset = this.shake.sample(now);
       this.store.beginFrame?.(); this.linkDiagnostics = [];
-      this.audio.sample();
       const liveBuffKeys = new Set([...Object.values(state.actors), ...Object.values(state.objects)]
         .flatMap(actor => nativeHaloBuffVector(actor, state, this.prepared)
           .map(buff => `${actor.objectId}:${actor.lifeEpoch}:${buff.templateId}`)));
@@ -404,13 +483,17 @@ export class BattleView {
         && this.mapNpcTemplate(object));
       this.mapNpcDiagnostics.clear();
       const underSky = npcs.filter(object => [52, 53].includes(Number(this.mapNpcTemplate(object).raw.iType)));
-      const active = [...actors, ...npcs.filter(object => !underSky.includes(object))]
-        .sort((a, b) => this.sortWeight(a) - this.sortWeight(b)
-          || visualPosition(a, now).y - visualPosition(b, now).y
-          || visualPosition(a, now).x - visualPosition(b, now).x || a.objectId - b.objectId);
-      for (const object of active) {
-        if ((object.objectId >>> 26) === 3 && this.mapNpcTemplate(object)) this.drawNpc(object, now);
-        else this.drawActor(object, state, now);
+      const underSkySet = new Set(underSky);
+      const active = [...actors, ...npcs.filter(object => !underSkySet.has(object))]
+        .map(object => {
+          const pos = visualPosition(object, now);
+          return {object, weight: this.sortWeight(object), y: pos.y, x: pos.x,
+            isNpc: (object.objectId >>> 26) === 3 && !!this.mapNpcTemplate(object)};
+        })
+        .sort((a, b) => a.weight - b.weight || a.y - b.y || a.x - b.x || a.object.objectId - b.object.objectId);
+      for (const entry of active) {
+        if (entry.isNpc) this.drawNpc(entry.object, now);
+        else this.drawActor(entry.object, state, now);
       }
       for (const object of underSky.sort((a, b) => a.y - b.y || a.x - b.x)) this.drawNpc(object, now);
       if (this.prepared.map.sky) this.drawMapImage(this.prepared.map.sky);
@@ -419,6 +502,7 @@ export class BattleView {
       this.skillNames?.draw(now, this.drawSequence);
       this.drawLinkBuffs(state, now);
       drawNativeFlags(this,state,now,true);
+      this.drawMobaIndicators(state, now);
       drawNativeTargeting(this,state,now);
       this.effects.offlinePve.draw(this,state,now);
       if (this.roboActive) { this.roboWorld.drawFloats(now); this.roboWorld.drawSelfMarker(state, now); }
@@ -1147,12 +1231,14 @@ export class BattleView {
     if (this.roboActive) {
       const input = this.input.snapshot(), clock = serverTimeAt(state, now);
       const room=this.client.state.play.room,practice=Number(state.mapId)===7&&isPracticeRoom(room);
+      const pkKillMap=isPKMap(state.mapId);
+      const totalDuration=[30,40].includes(Number(state.mapId))?150:pkKillMap?480:Number(this.prepared.map.raw.iTime);
       const remaining = clock && state.startedAt != null ? Math.max(0,
-        ([30,40].includes(Number(state.mapId))?150:Number(this.prepared.map.raw.iTime)) - (Number(clock) / 1000 - state.startedAt)) : null;
+        totalDuration - (Number(clock) / 1000 - state.startedAt)) : null;
       this.roboHud.update({state, catalog: this.prepared.catalog, hudCatalog: this.prepared.roboHudCatalog,
-        now, selectedSlot:input.selectedSlot, keyBindings:this.input.inputOptions?.mapping, connected: this.client.state.phase === 'ready', spectator: this.spectator.snapshot(),
+        now, selectedSlot:input.selectedSlot, keyBindings:this.input.inputOptions?.mapping, mobaMode: !!this.input.inputOptions?.moba, connected: this.client.state.phase === 'ready', spectator: this.spectator.snapshot(),
         killFeed: this.effects.feed, pingMs: this.client.state.latencyMs,
-        practiceMode: practice, remainingSeconds: practice?null:['result','draw'].includes(state.deathRound?.phase)?0:remaining, serverTimeMs:clock, targetScore: practice?null:Number(this.prepared.map.raw.iWinParam),
+        practiceMode: practice, remainingSeconds: practice?null:['result','draw'].includes(state.deathRound?.phase)?0:remaining, serverTimeMs:clock, targetScore: practice?null:pkKillMap?50:Number(this.prepared.map.raw.iWinParam),
         mapTitle: pkMapName(state.mapId,room), objectiveText: pkObjectiveText(state.mapId,room),
         message: this.messageAt != null && now - this.messageAt < 2500 ? $('battle-input-message').textContent
           : state.mapNotice && now - state.mapNotice.receivedAt < 8000 ? state.mapNotice.text : '',
@@ -1178,8 +1264,9 @@ export class BattleView {
           : 'HP, MP, khiên và hồi Space riêng của từng tank.';
     $('score-blue').textContent = state.scores.camp1 ?? '—'; $('score-red').textContent = state.scores.camp2 ?? '—';
     const clock = serverTimeAt(state, now);
+    const totalDuration = isPKMap(state.mapId) ? 480 : Number(this.prepared.map.raw.iTime);
     const remaining = clock && state.startedAt != null ? Math.max(0,
-      Number(this.prepared.map.raw.iTime) - (Number(clock) / 1000 - state.startedAt)) : null;
+      totalDuration - (Number(clock) / 1000 - state.startedAt)) : null;
     $('battle-clock').textContent = state.result ? timeText(state.result.battleTime)
       : remaining == null ? '—:—' : timeText(Math.ceil(remaining));
     $('battle-clock').title = 'Thời gian hiển thị theo đồng hồ server; kết quả chỉ mở khi server kết thúc trận.';
@@ -1195,10 +1282,15 @@ export class BattleView {
     if (controls.blockedSlots.length) flags.push('Một số kỹ năng đang bị khóa');
     if (controls.unknownTemplates.length) flags.push('Đang chờ đối chiếu buff');
     $('battle-self-status').textContent = flags.join(' · ');
+    const moba = !!this.input.inputOptions?.moba;
     for (const [id, slot] of [['skill-e', 1], ['skill-r', 10], ['skill-space', 2]]) {
       const node = $(id), skill = cooldownView(state, self.objectId, slot, now);
       const row = this.prepared.catalog.skills[String(skill?.skillId)];
-      const key = slot === 1 ? 'E' : slot === 10 ? 'R' : 'Space';
+      const key = moba
+        ? (slot === 1 ? 'W' : slot === 10 ? 'E' : 'R')
+        : (slot === 1 ? 'E' : slot === 10 ? 'R' : 'Space');
+      const kbd = node.querySelector('kbd');
+      if (kbd && kbd.textContent !== key) kbd.textContent = key;
       const label = `${key} · ${row?.szName || 'Chưa có kỹ năng'}`;
       node.querySelector('.skill-name').textContent = label;
       node.title = row?.szDesc2 || row?.szName || label;

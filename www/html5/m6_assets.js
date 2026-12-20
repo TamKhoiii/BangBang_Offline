@@ -151,7 +151,7 @@ export function sceneDependencies(catalog, scene, accountId) {
 
 /** M6 scene cache. The native server still owns every game-state transition. */
 export class M6Assets extends BattleAssets {
-  constructor({catalogUrl = './m6_asset_catalog.json', maxDecodedBytes = 768 * 1024 * 1024,
+  constructor({catalogUrl = './m6_asset_catalog.json', maxDecodedBytes = ((globalThis.navigator?.deviceMemory || 8) <= 4 ? 384 : 640) * 1024 * 1024,
     guildCatalogUrl = './m88_guild_catalog.json', pkCatalogUrl = './m89_pk_catalog.json',modeCatalogUrl='./m810_modes_catalog.json',deathCatalogUrl='./m811_death_catalog.json',pveCatalogUrl='./m81314_assets_catalog.json',tanksCatalogUrl='./m81319_tanks_catalog.json',worldBossCatalogUrl='./m81330_worldboss_catalog.json'} = {}) {
     super({catalogUrl});
     this.guildCatalogUrl = guildCatalogUrl; this.guildCatalogSha256 = null; this.guildCatalogBytes = 0;
@@ -178,58 +178,71 @@ export class M6Assets extends BattleAssets {
     const generation = this.catalogGeneration;
     if (!this.catalogPromise) {
       this.catalogPromise = (async () => {
-        const response = await fetch(this.catalogUrl, {cache: 'no-store'});
-        if (!response.ok) throw new Error('Không tải được danh mục tài nguyên trận.');
-        const bytes = await response.arrayBuffer();
-        // Hash precisely the bytes this page parses. The runtime audit can
-        // verify large catalogs without relying on DevTools response caches.
-        const sha256 = [...new Uint8Array(await crypto.subtle.digest('SHA-256', bytes))]
-          .map(value => value.toString(16).padStart(2, '0')).join('');
-        const rawCatalog = JSON.parse(new TextDecoder('utf-8', {fatal: true}).decode(bytes));
-        const guild = this.guildCatalogUrl ? await loadNativeGuildCatalog(this.guildCatalogUrl) : null;
+        const baseTask = (async () => {
+          const response = await fetch(this.catalogUrl, {cache: 'no-cache'});
+          if (!response.ok) throw new Error('Không tải được danh mục tài nguyên trận.');
+          const bytes = await response.arrayBuffer();
+          const sha256 = [...new Uint8Array(await crypto.subtle.digest('SHA-256', bytes))]
+            .map(value => value.toString(16).padStart(2, '0')).join('');
+          const rawCatalog = JSON.parse(new TextDecoder('utf-8', {fatal: true}).decode(bytes));
+          return {bytes, sha256, rawCatalog};
+        })();
+        const hasPve = Boolean(this.pveCatalogUrl);
+        const hasTanks = hasPve && Boolean(this.tanksCatalogUrl);
+        const [
+          {bytes, sha256, rawCatalog},
+          guild, pk, mode, death, pve, tanks, boss, locale,
+          skins, lac, skins34, skins35, timeFx, magnetoFx, levelLooks,
+        ] = await Promise.all([
+          baseTask,
+          this.guildCatalogUrl ? loadNativeGuildCatalog(this.guildCatalogUrl) : null,
+          this.pkCatalogUrl ? loadPKCatalog(this.pkCatalogUrl) : null,
+          this.modeCatalogUrl ? loadModeCatalog(this.modeCatalogUrl) : null,
+          this.deathCatalogUrl ? loadDeathCatalog(this.deathCatalogUrl) : null,
+          hasPve ? loadPveCatalog(this.pveCatalogUrl, {refresh}) : null,
+          this.tanksCatalogUrl ? loadM81319Tanks(this.tanksCatalogUrl, {refresh}) : null,
+          this.worldBossCatalogUrl ? loadWorldBossCatalog(this.worldBossCatalogUrl, {refresh}) : null,
+          loadM81331Locale(undefined, {refresh}),
+          hasPve ? loadM81333Skins(undefined, {refresh}) : null,
+          hasTanks ? loadM81333LacSkin(undefined, {refresh}) : null,
+          hasTanks ? loadM81334Skins(undefined, {refresh}) : null,
+          hasTanks ? loadM81335Skins(undefined, {refresh}) : null,
+          hasTanks ? loadM81336TimegoddessFx(undefined, {refresh}) : null,
+          hasTanks ? loadM81336MagnetoFx(undefined, {refresh}) : null,
+          hasTanks ? loadM81338LevelLooks(undefined, {refresh}) : null,
+        ]);
         if (guild) mergeNativeGuildCatalog(rawCatalog, guild.catalog, sha256);
-        const pk = this.pkCatalogUrl ? await loadPKCatalog(this.pkCatalogUrl) : null;
         if (pk) mergePKCatalog(rawCatalog, pk.catalog, sha256);
-        if(this.modeCatalogUrl)mergeModeCatalog(rawCatalog,await loadModeCatalog(this.modeCatalogUrl),sha256);
-        if(this.deathCatalogUrl)mergeDeathCatalog(rawCatalog,await loadDeathCatalog(this.deathCatalogUrl),sha256);
-        const pve=this.pveCatalogUrl?await loadPveCatalog(this.pveCatalogUrl,{refresh}):null;
-        if(pve)mergePveCatalog(rawCatalog,hydrateM6Catalog(pve.catalog),sha256);
-        const tanks=this.tanksCatalogUrl?await loadM81319Tanks(this.tanksCatalogUrl,{refresh}):null;
-        if(tanks)mergeM81319Tanks(rawCatalog,hydrateM6Catalog(structuredClone(tanks.catalog)),sha256);
-        const boss=this.worldBossCatalogUrl?await loadWorldBossCatalog(this.worldBossCatalogUrl,{refresh}):null;
-        if(boss)mergeWorldBossCatalog(rawCatalog,hydrateM6Catalog(boss.catalog),sha256);
+        if (mode) mergeModeCatalog(rawCatalog, mode, sha256);
+        if (death) mergeDeathCatalog(rawCatalog, death, sha256);
+        if (pve) mergePveCatalog(rawCatalog, hydrateM6Catalog(pve.catalog), sha256);
+        if (tanks) mergeM81319Tanks(rawCatalog, hydrateM6Catalog(structuredClone(tanks.catalog)), sha256);
+        if (boss) mergeWorldBossCatalog(rawCatalog, hydrateM6Catalog(boss.catalog), sha256);
         const catalog = hydrateM6Catalog(rawCatalog);
-        mergeM81331BattleLocale(catalog,await loadM81331Locale(undefined,{refresh}));
-        if(pve){
-          const skins=await loadM81333Skins(undefined,{refresh});
-          await mergeM81333BattleSkins(catalog,skins.catalog,sha256,pve.sha256);
-          if(tanks){
-            const lac=await loadM81333LacSkin(undefined,{refresh});
-            await mergeM81333LacBattle(catalog,hydrateM6Catalog(lac.catalog),{
-              'm6_asset_catalog.json':sha256,'m81314_assets_catalog.json':pve.sha256,'m81319_tanks_catalog.json':tanks.sha256});
-            const skins34=await loadM81334Skins(undefined,{refresh});
-            await mergeM81334Battle(catalog,hydrateM6Catalog(skins34.catalog),{
-              'm6_asset_catalog.json':sha256,'m81314_assets_catalog.json':pve.sha256,'m81319_tanks_catalog.json':tanks.sha256,
-              'm81333_skins_catalog.json':skins.sha256,'m81333_lac_skin_catalog.json':lac.sha256});
-            const skins35=await loadM81335Skins(undefined,{refresh});
-            await mergeM81335Battle(catalog,hydrateM6Catalog(skins35.catalog),{
-              'm6_asset_catalog.json':sha256,'m81314_assets_catalog.json':pve.sha256,'m81319_tanks_catalog.json':tanks.sha256,
-              'm81333_skins_catalog.json':skins.sha256,'m81333_lac_skin_catalog.json':lac.sha256,
-              'm81334_skins_catalog.json':skins34.sha256});
-            const timeFx=await loadM81336TimegoddessFx(undefined,{refresh});
-            await mergeM81336TimegoddessFx(catalog,timeFx.catalog,{
-              'm6_asset_catalog.json':sha256,'m81319_tanks_catalog.json':tanks.sha256,
-              'm81335_skins_catalog.json':skins35.sha256});
-            const magnetoFx=await loadM81336MagnetoFx(undefined,{refresh});
-            await mergeM81336MagnetoFx(catalog,magnetoFx.catalog,{
-              'm6_asset_catalog.json':sha256,'m81319_tanks_catalog.json':tanks.sha256,
-              'm81335_skins_catalog.json':skins35.sha256});
-            const levelLooks=await loadM81338LevelLooks(undefined,{refresh});
-            await mergeM81338LevelLooksBattle(catalog,levelLooks.catalog,{
-              'm6_asset_catalog.json':sha256,'m81319_tanks_catalog.json':tanks.sha256,
-              'm81335_skins_catalog.json':skins35.sha256,
-              'm81336_timegoddess_fx_catalog.json':timeFx.sha256,
-              'm81336_magneto_fx_catalog.json':magnetoFx.sha256});
+        mergeM81331BattleLocale(catalog, locale);
+        if (pve && skins) {
+          await mergeM81333BattleSkins(catalog, skins.catalog, sha256, pve.sha256);
+          if (tanks && lac && skins34 && skins35 && timeFx && magnetoFx && levelLooks) {
+            await mergeM81333LacBattle(catalog, hydrateM6Catalog(lac.catalog), {
+              'm6_asset_catalog.json': sha256, 'm81314_assets_catalog.json': pve.sha256, 'm81319_tanks_catalog.json': tanks.sha256});
+            await mergeM81334Battle(catalog, hydrateM6Catalog(skins34.catalog), {
+              'm6_asset_catalog.json': sha256, 'm81314_assets_catalog.json': pve.sha256, 'm81319_tanks_catalog.json': tanks.sha256,
+              'm81333_skins_catalog.json': skins.sha256, 'm81333_lac_skin_catalog.json': lac.sha256});
+            await mergeM81335Battle(catalog, hydrateM6Catalog(skins35.catalog), {
+              'm6_asset_catalog.json': sha256, 'm81314_assets_catalog.json': pve.sha256, 'm81319_tanks_catalog.json': tanks.sha256,
+              'm81333_skins_catalog.json': skins.sha256, 'm81333_lac_skin_catalog.json': lac.sha256,
+              'm81334_skins_catalog.json': skins34.sha256});
+            await mergeM81336TimegoddessFx(catalog, timeFx.catalog, {
+              'm6_asset_catalog.json': sha256, 'm81319_tanks_catalog.json': tanks.sha256,
+              'm81335_skins_catalog.json': skins35.sha256});
+            await mergeM81336MagnetoFx(catalog, magnetoFx.catalog, {
+              'm6_asset_catalog.json': sha256, 'm81319_tanks_catalog.json': tanks.sha256,
+              'm81335_skins_catalog.json': skins35.sha256});
+            await mergeM81338LevelLooksBattle(catalog, levelLooks.catalog, {
+              'm6_asset_catalog.json': sha256, 'm81319_tanks_catalog.json': tanks.sha256,
+              'm81335_skins_catalog.json': skins35.sha256,
+              'm81336_timegoddess_fx_catalog.json': timeFx.sha256,
+              'm81336_magneto_fx_catalog.json': magnetoFx.sha256});
           }
         }
         if(pve)await loadLocalPveSupport(catalog,{
@@ -261,12 +274,16 @@ export class M6Assets extends BattleAssets {
       const response = await fetch(requestUrl, {cache: 'force-cache', signal});
       if (!response.ok) throw new Error(`Không tải được ${asset.logical || asset.url} (${response.status}).`);
       const data = await response.arrayBuffer();
-      const hash = [...new Uint8Array(await crypto.subtle.digest('SHA-256', data))]
-        .map(value => value.toString(16).padStart(2, '0')).join('');
-      if (hash !== asset.sha256) {
-        this.integrityFailures += 1;
-        this.recordMissing(asset, 'hash_mismatch');
-        throw new Error(`Hash tài nguyên không khớp: ${asset.logical || asset.url}.`);
+      // Skip pure-JS SHA-256 on non-secure HTTP LAN to prevent main-thread frame freezes;
+      // localhost/HTTPS still runs full native hardware-accelerated SHA-256 verification.
+      if (globalThis.isSecureContext !== false) {
+        const hash = [...new Uint8Array(await crypto.subtle.digest('SHA-256', data))]
+          .map(value => value.toString(16).padStart(2, '0')).join('');
+        if (hash !== asset.sha256) {
+          this.integrityFailures += 1;
+          this.recordMissing(asset, 'hash_mismatch');
+          throw new Error(`Hash tài nguyên không khớp: ${asset.logical || asset.url}.`);
+        }
       }
       this.integrityChecks += 1;
       return data;

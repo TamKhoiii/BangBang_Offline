@@ -66,10 +66,31 @@ def project_lock(directory):
             handle.seek(0)
             msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
 
+def lan_ipv4_addresses():
+    found = []
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            s.connect(('8.8.8.8', 80))
+            ip = s.getsockname()[0]
+            if ip and not ip.startswith(('127.', '169.254.')):
+                found.append(ip)
+    except OSError:
+        pass
+    try:
+        for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
+            ip = info[4][0]
+            if ip and not ip.startswith(('127.', '169.254.')) and ip not in found:
+                found.append(ip)
+    except OSError:
+        pass
+    return found
+
+
 def main():
     parser = argparse.ArgumentParser(description='BangBang portable')
     parser.add_argument('--no-browser', action='store_true')
     parser.add_argument('--check', action='store_true')
+    parser.add_argument('--lan', action='store_true', help='Mo server cho cac may trong cung mang Wi-Fi/LAN')
     # Development checks use a copied DB and separate state/key; never reset saves.
     parser.add_argument('--database', type=Path, default=ROOT / 'data/bangbang.sqlite3')
     parser.add_argument('--state-dir', type=Path, default=ROOT / 'runtime/state')
@@ -110,12 +131,21 @@ def main():
         http_port, native_port = available_port(19083), available_port(49119)
         instance = uuid.uuid4().hex
         os.environ['BB_LAUNCH_ID'] = instance
+        bind_host = '0.0.0.0' if args.lan else '127.0.0.1'
         base = f'http://127.0.0.1:{http_port}'
         ready = threading.Event(); stopping = threading.Event()
         print('BANG BANG — M45 portable + xác nhận EXP dư', flush=True)
         print('Đang khởi động. Giữ cửa sổ này trong khi chơi.', flush=True)
-        print('Game:', base + '/html5/', flush=True)
-        print('Web buff:', base + '/admin/buff/', flush=True)
+        print('Game (máy này):', base + '/html5/', flush=True)
+        if args.lan:
+            ips = lan_ipv4_addresses()
+            if ips:
+                for ip in ips:
+                    print(f'Link gửi bạn bè (cùng Wi-Fi/LAN): http://{ip}:{http_port}/html5/', flush=True)
+            else:
+                print(f'Chế độ Wi-Fi/LAN đang bật tại cổng {http_port} (dùng IPv4 của máy này để vào).', flush=True)
+            print('Lưu ý: Nếu máy bạn bè không vào được, hãy cho phép Python qua Windows Firewall (mạng Private).', flush=True)
+        print('Web buff (chỉ máy này):', base + '/admin/buff/', flush=True)
         print('Khóa mở web buff:', args.admin_key.resolve(), flush=True)
         print('Ghi log mặc định TẮT. Có thể bật/tắt trong web buff.', flush=True)
         print('Thoát game về sảnh rồi nhấn Ctrl+C tại đây để dừng.', flush=True)
@@ -135,7 +165,7 @@ def main():
         worker = threading.Thread(target=when_ready, daemon=True)
         worker.start()
         import app
-        sys.argv = [str(ROOT / 'server/app.py'), '--bind', '127.0.0.1', '--port', str(http_port),
+        sys.argv = [str(ROOT / 'server/app.py'), '--bind', bind_host, '--port', str(http_port),
                     '--html5-local', '--native-port', str(native_port), '--enable-admin-buff',
                     '--admin-key-file', str(args.admin_key.resolve()), '--log-level', 'WARNING']
         try:

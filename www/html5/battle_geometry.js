@@ -129,7 +129,11 @@ export function createBattleGeometry(map, catalog) {
       templateId: npc.templateId ?? npc.template, x: npc.x, y: npc.y}));
   }
 
+  let cachedRectsState = null, cachedRectsAt = -Infinity, cachedRects = null;
+
   function liveRectangles(state) {
+    const now = performance.now();
+    if (cachedRects && cachedRectsState === state && now - cachedRectsAt < 16) return cachedRects;
     const rectangles = liveNpcs(state).map(npcRectangle).filter(Boolean).map(rect =>
       [rect.x - rect.width / 2, rect.y - rect.height / 2,
         rect.x + rect.width / 2, rect.y + rect.height / 2]);
@@ -137,7 +141,8 @@ export function createBattleGeometry(map, catalog) {
       (npc.objectId >>> 26) === 5 && !npc.removed && !npc.dead
       && !(npc.maxHp > 0 && npc.hp <= 0) && door.templates.includes(npc.templateId)
       && npc.x === door.position[0] && npc.y === door.position[1])) : scriptedDoors;
-    return rectangles.concat(doors.map(door => door.rect));
+    cachedRectsState = state; cachedRectsAt = now; cachedRects = rectangles.concat(doors.map(door => door.rect));
+    return cachedRects;
   }
 
   function clearPose(point, rectangles) {

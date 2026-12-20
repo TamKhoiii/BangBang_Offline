@@ -1,4 +1,4 @@
-import {nativeEventKey,nativeInputOptions,INPUT_ACTION_SLOTS} from './m81_input_options.js';
+import {nativeEventKey,nativeInputOptions,INPUT_ACTION_SLOTS,isMobaMode} from './m81_input_options.js';
 import {cooldownView, nativeControlFlags, visualPosition} from './combat_state.js';
 import {selectionMode, SELECT, KNOWN_SELECT_MASK, AI_NPC_SHADOW, AI_NPC_TANK,
   nativeTemplateId, isNativeCopyTarget, canCastOnSelf, castPolicy, targetBuffsAllowed,
@@ -8,6 +8,7 @@ import {selectionMode, SELECT, KNOWN_SELECT_MASK, AI_NPC_SHADOW, AI_NPC_TANK,
 const DIRECTIONS = Object.freeze({1: 3, 2: 7, 4: 5, 5: 4, 6: 6, 8: 1, 9: 2, 10: 0});
 const MOVEMENT = Object.freeze({KeyD: 1, ArrowRight: 1, KeyA: 2, ArrowLeft: 2,
   KeyS: 4, ArrowDown: 4, KeyW: 8, ArrowUp: 8});
+const ARROW_MOVEMENT = Object.freeze({ArrowRight: 1, ArrowLeft: 2, ArrowDown: 4, ArrowUp: 8});
 const ALLOWED_SLOTS = new Set([0, 1, 2, 4, 10]);
 const AI_NPC_OBJECT_TYPE = 5; // GAME_OBJECT_TYPE.ZUOBJ_AINPC; not a template ID.
 const RANGE_FEEDBACK_MS = 900;
@@ -66,13 +67,14 @@ export class BattleInput {
     this.lastReason = null; this.pointerId = null;
     this.portraitAccountId = null;
     this.hoveredSkill = null; this.rangeFeedback = null;
+    this.heldMove = false; this.moveGoal = null; this.moveMarker = null;
     if (typeof canvas.tabIndex === 'number' && canvas.tabIndex < 0) canvas.tabIndex = 0;
     this.listen(canvas, 'pointerdown', event => {if(event.pointerType!=='mouse')this.pointerDown(event);});
     // Mouse edges must include secondary buttons while another remains held.
     // Pointer events report only the first/last transition for mouse chords.
     this.listen(canvas,'mousedown',event=>this.pointerDown(event));
     this.listen(canvas, 'pointermove', event => this.pointerMove(event));
-    this.listen(canvas,'contextmenu',event=>{if(this.active&&(this.inputOptions?.byKey.get(1001)===1001||Object.hasOwn(INPUT_ACTION_SLOTS,this.inputOptions?.byKey.get(1001))))event.preventDefault?.();});
+    this.listen(canvas,'contextmenu',event=>{if(isMobaMode()||(this.active&&(this.inputOptions?.byKey.get(1001)===1001||Object.hasOwn(INPUT_ACTION_SLOTS,this.inputOptions?.byKey.get(1001)))))event.preventDefault?.();});
     this.listen(canvas, 'blur', () => this.releaseAll('focus'));
     this.listen(canvas, 'lostpointercapture', () => {
       if (this.heldFire) this.releaseAll('pointer');
@@ -81,6 +83,7 @@ export class BattleInput {
       if (this.active && event.target !== this.canvas) this.pointerMove(event);
     });
     this.listen(this.window,'mouseup',event=>{
+      if (event.button === 2) this.heldMove = false;
       this.finishAutoToggle(event);
       if(nativeEventKey(event)===this.fireKey){this.heldFire=false;this.fireKey=null;this.pointerId=null;}
     });
@@ -161,13 +164,44 @@ export class BattleInput {
 
   releaseAll(reason = 'released') {
     this.keys.clear(); this.heldFire = false; this.pointerId = null; this.fireKey=null;
+    this.heldMove = false; this.moveGoal = null;
     this.selectedSlot=0;this.selectedEntry=null;
     this.targetId = 0; this.active = false; this.lastReason = reason;
     this.portraitAccountId = null;
     this.hoveredSkill = null; this.rangeFeedback = null;
     this.autoKey=null;
-    if(['session','destroyed','escape','settings'].includes(reason))this.autoFire=false;
+    if(['session','destroyed','escape','settings'].includes(reason)){this.autoFire=false;this.moveMarker=null;}
     if (this.channel) this.channel.suspended = true;
+  }
+
+  stopMovement() {
+    this.heldMove = false;
+    this.moveGoal = null;
+  }
+
+  issueMoveCommand(goal, _current, now, showMarker = false) {
+    if (!goal) return false;
+    this.moveGoal = {x: goal.x, y: goal.y};
+    if (showMarker) this.moveMarker = {x: goal.x, y: goal.y, startedAt: now};
+    return true;
+  }
+
+  stepMobaMove(current, now) {
+    const actor = current.self;
+    if (this.heldMove && this.aim) {
+      this.moveGoal = {x: this.aim.x, y: this.aim.y};
+    }
+    if (!this.moveGoal) return;
+    const pos = visualPosition(actor, now);
+    const dx = this.moveGoal.x - pos.x;
+    const dy = this.moveGoal.y - pos.y;
+    if (Math.hypot(dx, dy) <= 14) {
+      if (!this.heldMove) this.moveGoal = null;
+      return;
+    }
+    const sector = ((Math.round(Math.atan2(dy, dx) / (Math.PI / 4)) % 8) + 8) % 8;
+    const dir = (sector + 3) % 8;
+    this.client.move(dir, current.geometry, now);
   }
 
   pointerMove(event) {
@@ -199,6 +233,24 @@ export class BattleInput {
     const now = this.now();
     if (!this.activate(now)) return;
     this.pointerMove(event);
+    if (this.inputOptions?.moba && event.button === 2) {
+      event.preventDefault?.();
+      this.selectedSlot = 0; this.selectedEntry = null;
+      const current = this.current(now);
+      if (this.aim && current) {
+        const enemy = this.pickEnemyAtCursor(current, now, this.aim);
+        if (enemy) {
+          this.stopMovement();
+          this.heldFire = true; this.fireKey = 1001; this.pointerId = event.pointerId ?? null;
+          try { if (this.pointerId != null) this.canvas.setPointerCapture?.(this.pointerId); } catch { /* Detached pointer. */ }
+          this.sendCast(0, now, true, visualPosition(enemy, now));
+          return;
+        }
+        this.heldMove = true;
+        this.issueMoveCommand(this.aim, current, now, true);
+      }
+      return;
+    }
     const key=nativeEventKey(event),action=this.inputOptions.byKey.get(key);
     if(action===1001){event.preventDefault?.();this.autoKey=key;return;}
     if(!Object.hasOwn(INPUT_ACTION_SLOTS,action))return;
@@ -249,11 +301,19 @@ export class BattleInput {
     const current = this.current(this.now());
     if (!this.active || !current || editable(event.target)
         || event.ctrlKey || event.metaKey || event.altKey) return;
+    const moba = !!this.inputOptions?.moba;
+    if (moba && code === 'KeyS') {
+      event.preventDefault?.();
+      this.stopMovement();
+      return;
+    }
+    const moveMap = moba ? ARROW_MOVEMENT : MOVEMENT;
     const nativeKey=nativeEventKey(event),action=this.inputOptions.byKey.get(nativeKey);
-    if (!(code in MOVEMENT) && action!==1001 && !Object.hasOwn(INPUT_ACTION_SLOTS,action)) return;
+    if (!(code in moveMap) && action!==1001 && !Object.hasOwn(INPUT_ACTION_SLOTS,action)) return;
     event.preventDefault?.();
     if (event.repeat || this.keys.has(code)) return;
     this.keys.add(code);
+    if (moba && (code in ARROW_MOVEMENT)) this.stopMovement();
     if(action===1001)this.autoKey=nativeKey;
     else if(action===1000){this.heldFire=true;this.fireKey=nativeKey;this.primaryCast(this.now());}
     else if(Object.hasOwn(INPUT_ACTION_SLOTS,action))this.selectOrCast(INPUT_ACTION_SLOTS[action],this.now(),!!event.shiftKey);
@@ -276,8 +336,9 @@ export class BattleInput {
   }
 
   direction() {
+    const moveMap = this.inputOptions?.moba ? ARROW_MOVEMENT : MOVEMENT;
     let mask = 0;
-    for (const code of this.keys) mask |= MOVEMENT[code] ?? 0;
+    for (const code of this.keys) mask |= moveMap[code] ?? 0;
     return DIRECTIONS[mask] ?? 8;
   }
 
@@ -342,6 +403,11 @@ export class BattleInput {
       }
     }
     return null;
+  }
+
+  pickEnemyAtCursor(current, now, aim = this.aim) {
+    if (!aim || !current) return null;
+    return this.pickTarget({iSelectLimit: SELECT.ENEMY, iSelectRange: 12, nId: 0}, current, now, aim);
   }
 
   refreshTarget(current, now) {
@@ -624,14 +690,18 @@ export class BattleInput {
     this.updateChannel(current, now, true);
     const direction = this.direction();
     if (direction !== 8) this.client.move(direction, current.geometry, now);
+    else if (this.inputOptions?.moba) this.stepMobaMove(current, now);
     if (this.heldFire) this.primaryCast(now);
     else if(this.autoFire&&!this.selectedSlot)this.sendCast(0,now,true);
   }
 
   snapshot() {
     return Object.freeze({active: this.active, selectedSlot:this.selectedSlot,
+      mobaMode: !!this.inputOptions?.moba,
       aim: this.aim ? Object.freeze({...this.aim}) : null, targetId: this.targetId,
       lastMapAim: this.lastMapAim ? Object.freeze({...this.lastMapAim}) : null,
+      moveMarker: this.moveMarker ? Object.freeze({...this.moveMarker}) : null,
+      moveGoal: this.moveGoal ? Object.freeze({...this.moveGoal}) : null,
       hoveredSkill: this.hoveredSkill ? Object.freeze({...this.hoveredSkill}) : null,
       rangeFeedback: this.rangeFeedback ? Object.freeze({...this.rangeFeedback}) : null,
       keys: Object.freeze([...this.keys]), direction: this.direction(), heldFire: this.heldFire, autoFire:this.autoFire,

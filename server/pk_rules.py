@@ -31,7 +31,7 @@ def record_structure_hp(arena,target,before):
 
 
 def initialize(arena,now):
-    duration=150 if arena.geometry.id in (30,40) else 900 if arena.geometry.id in (12,14,50,70,169) else 600 if arena.geometry.id in (7,9,10,37,170) else 210 if arena.geometry.id in (18,34) else 240
+    duration=150 if arena.geometry.id in (30,40) else 900 if arena.geometry.id in (12,14,50,70,169) else 600 if arena.geometry.id in (7,9,10,37,170) else 480
     arena.pk=dict(begin=now,end=now+duration*1000,finished=False,winner=0,
                   scores={1:0,2:0},stats={a.id:[0]*21 for a in arena.actors.values()
                                         if not a.info.get('npc_template')})
@@ -131,7 +131,7 @@ def death(arena,victim,now):
                          *victim.position_at(now),min(255,multi),min(255,streak),min(255,dead_streak),first,len(assistants))
                          +b''.join(struct.pack('<I',i) for i in sorted(assistants))))
     packets+=score_packets(arena)
-    if arena.geometry.id not in (7,9,10,12,14,30,40,37,50,70,169,170) and max(pk['scores'].values())>=25:packets+=finish(arena,now)
+    if arena.geometry.id not in (7,9,10,12,14,30,40,37,50,70,169,170) and max(pk['scores'].values())>=50:packets+=finish(arena,now)
     return packets
 
 
