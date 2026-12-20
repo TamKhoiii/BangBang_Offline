@@ -21,7 +21,8 @@ def main() -> None:
 
     port = str(int(os.environ.get('PORT') or '19083'))
     native_port = str(int(os.environ.get('BB_NATIVE_PORT') or '49119'))
-    log_level = (os.environ.get('BB_LOG_LEVEL') or 'WARNING').upper()
+    log_level = (os.environ.get('BB_LOG_LEVEL') or 'INFO').upper()
+    print(f'[cloud] Starting BangBang on 0.0.0.0:{port} (db={db_path})', flush=True)
 
     sys.path.insert(0, str(ROOT / 'server'))
     import app
@@ -34,7 +35,11 @@ def main() -> None:
         '--native-port', native_port,
         '--log-level', log_level,
     ]
-    app.main()
+    try:
+        app.main()
+    except Exception as exc:
+        print(f'[cloud] FATAL: {exc}', file=sys.stderr, flush=True)
+        raise
 
 
 if __name__ == '__main__':
