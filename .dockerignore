@@ -1,0 +1,16 @@
+.git/
+runtime/
+docs/
+tests/
+tools/
+flash/
+__pycache__/
+*.pyc
+*.log
+*.pid
+data/admin_buff.key
+data/certs/
+data/packet_log/
+data/*.sqlite3-wal
+data/*.sqlite3-shm
+data/*.sqlite3-journal
